@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from datetime import datetime, timezone
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -30,6 +32,54 @@ DEFAULT_TIMEOUT = 10.0
 
 def _generate_uuid() -> str:
     return str(uuid4())
+
+
+def _derive_visitor_id(
+    secret: str,
+    website_id: str,
+    ip_address: str | None,
+    user_agent: str | None,
+    now: datetime | None = None,
+) -> str:
+    """
+    Derive a site-scoped visitor id that rotates at midnight UTC from the visitor's IP address
+    and user agent.
+
+    Server-side events carry no browser identifier. One id per client counted every visitor of a
+    server as the same person, and a new id per call counted every event as a new visitor. The API
+    identifies browser visitors the same way, with a daily keyed hash and no cookie, so server-side
+    events follow the same privacy model. The key is the API key, so the id cannot be recomputed
+    from an IP address and user agent alone.
+    """
+    day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    message = f"{website_id}\0{day}\0{ip_address or ''}\0{user_agent or ''}".encode()
+    digest = hmac.new(secret.encode(), message, hashlib.sha256).digest()
+    return str(UUID(bytes=digest[:16], version=4))
+
+
+def _request_visitor_id(
+    api_key: str, website_id: str, ip_address: str | None, user_agent: str | None
+) -> str | None:
+    """The visitor id for an event made on a visitor's behalf, or None without request context."""
+    if not ip_address and not user_agent:
+        return None
+    return _derive_visitor_id(api_key, website_id, ip_address, user_agent)
+
+
+def _visitor_headers(user_agent: str | None, ip_address: str | None) -> dict[str, str]:
+    """
+    Forward the visitor's user agent and IP address.
+
+    The API attributes and bot-screens the visitor's user agent only from X-Forwarded-User-Agent;
+    sent as this request's own User-Agent it was taken for the SDK's, so crawler traffic on a
+    tracked server was never filtered.
+    """
+    headers: dict[str, str] = {}
+    if user_agent:
+        headers["X-Forwarded-User-Agent"] = user_agent
+    if ip_address:
+        headers["X-Forwarded-For"] = ip_address
+    return headers
 
 
 def _normalize_url(host: str, raw_url: str | None, fallback_path: str) -> str:
@@ -81,6 +131,7 @@ class Entrolytics:
         self.api_key = api_key
         self.host = host.rstrip("/")
         self.timeout = timeout
+        self.visitor_id = _generate_uuid()
         self._client: httpx.Client | None = None
 
     @property
@@ -147,6 +198,7 @@ class Entrolytics:
         referrer: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        visitor_id: str | None = None,
         user_agent: str | None = None,
         ip_address: str | None = None,
     ) -> TrackResponse:
@@ -161,8 +213,10 @@ class Entrolytics:
             referrer: Referrer URL
             user_id: User identifier for logged-in users
             session_id: Session identifier
+            visitor_id: Stable visitor identifier (defaults to a daily id derived from
+                ip_address and user_agent, else this client's visitor_id)
             user_agent: User agent string
-            ip_address: Client IP address (for geo data)
+            ip_address: Visitor IP address (for geo data)
 
         Returns:
             TrackResponse with success status
@@ -181,7 +235,9 @@ class Entrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sessionId": session_id or _generate_uuid(),
-            "visitorId": _generate_uuid(),
+            "visitorId": visitor_id
+            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
+            or self.visitor_id,
             "url": _normalize_url(self.host, url, "/track"),
             "eventType": "custom_event",
             "eventName": event,
@@ -192,11 +248,7 @@ class Entrolytics:
         if normalized_referrer:
             payload["referrer"] = normalized_referrer
 
-        headers = {}
-        if user_agent:
-            headers["User-Agent"] = user_agent
-        if ip_address:
-            headers["X-Forwarded-For"] = ip_address
+        headers = _visitor_headers(user_agent, ip_address)
 
         try:
             response = self.client.post("/collect", json=payload, headers=headers)
@@ -213,6 +265,7 @@ class Entrolytics:
         title: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        visitor_id: str | None = None,
         user_agent: str | None = None,
         ip_address: str | None = None,
     ) -> TrackResponse:
@@ -226,6 +279,8 @@ class Entrolytics:
             title: Page title
             user_id: User identifier
             session_id: Session identifier
+            visitor_id: Stable visitor identifier (defaults to a daily id derived from
+                ip_address and user_agent, else this client's visitor_id)
             user_agent: User agent string
             ip_address: Client IP address
 
@@ -248,7 +303,9 @@ class Entrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sessionId": session_id or _generate_uuid(),
-            "visitorId": _generate_uuid(),
+            "visitorId": visitor_id
+            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
+            or self.visitor_id,
             "url": _normalize_url(self.host, url, "/"),
             "eventType": "pageview",
             "properties": properties,
@@ -258,11 +315,7 @@ class Entrolytics:
         if normalized_referrer:
             payload["referrer"] = normalized_referrer
 
-        headers = {}
-        if user_agent:
-            headers["User-Agent"] = user_agent
-        if ip_address:
-            headers["X-Forwarded-For"] = ip_address
+        headers = _visitor_headers(user_agent, ip_address)
 
         try:
             response = self.client.post("/collect", json=payload, headers=headers)
@@ -275,6 +328,8 @@ class Entrolytics:
         website_id: str,
         user_id: str,
         traits: dict[str, Any] | None = None,
+        *,
+        visitor_id: str | None = None,
     ) -> TrackResponse:
         """
         Identify a user with traits.
@@ -283,6 +338,7 @@ class Entrolytics:
             website_id: Your Entrolytics website ID
             user_id: Unique user identifier
             traits: User traits (e.g., email, plan, company)
+            visitor_id: Stable visitor identifier (defaults to this client's visitor_id)
 
         Returns:
             TrackResponse with success status
@@ -297,7 +353,7 @@ class Entrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sessionId": _generate_uuid(),
-            "visitorId": _generate_uuid(),
+            "visitorId": visitor_id or self.visitor_id,
             "url": _normalize_url(self.host, "/identify", "/identify"),
             "eventType": "custom_event",
             "eventName": "identify",
@@ -350,6 +406,7 @@ class Entrolytics:
             url: Full page URL
             path: URL path component
             session_id: Session identifier
+            visitor_id: Stable visitor identifier (defaults to this client's visitor_id)
 
         Returns:
             TrackResponse with success status
@@ -363,7 +420,9 @@ class Entrolytics:
 
         payload: dict[str, Any] = {
             "websiteId": website_id,
-            "visitorId": visitor_id or _generate_uuid(),
+            "eventId": _generate_uuid(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "url": _normalize_url(self.host, url, "/vital"),
             "path": path or "/vital",
@@ -418,6 +477,7 @@ class Entrolytics:
             error_message: Validation error message (for error events)
             success: Whether the submission was successful
             session_id: Session identifier
+            visitor_id: Stable visitor identifier (defaults to this client's visitor_id)
 
         Returns:
             TrackResponse with success status
@@ -433,7 +493,9 @@ class Entrolytics:
 
         payload: dict[str, Any] = {
             "websiteId": website_id,
-            "visitorId": visitor_id or _generate_uuid(),
+            "eventId": _generate_uuid(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "eventType": event_type,
             "formId": form_id,
@@ -550,6 +612,7 @@ class AsyncEntrolytics:
         self.api_key = api_key
         self.host = host.rstrip("/")
         self.timeout = timeout
+        self.visitor_id = _generate_uuid()
         self._client: httpx.AsyncClient | None = None
 
     @property
@@ -616,6 +679,7 @@ class AsyncEntrolytics:
         referrer: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        visitor_id: str | None = None,
         user_agent: str | None = None,
         ip_address: str | None = None,
     ) -> TrackResponse:
@@ -634,7 +698,9 @@ class AsyncEntrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sessionId": session_id or _generate_uuid(),
-            "visitorId": _generate_uuid(),
+            "visitorId": visitor_id
+            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
+            or self.visitor_id,
             "url": _normalize_url(self.host, url, "/track"),
             "eventType": "custom_event",
             "eventName": event,
@@ -645,11 +711,7 @@ class AsyncEntrolytics:
         if normalized_referrer:
             payload["referrer"] = normalized_referrer
 
-        headers = {}
-        if user_agent:
-            headers["User-Agent"] = user_agent
-        if ip_address:
-            headers["X-Forwarded-For"] = ip_address
+        headers = _visitor_headers(user_agent, ip_address)
 
         try:
             response = await self.client.post("/collect", json=payload, headers=headers)
@@ -666,6 +728,7 @@ class AsyncEntrolytics:
         title: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        visitor_id: str | None = None,
         user_agent: str | None = None,
         ip_address: str | None = None,
     ) -> TrackResponse:
@@ -686,7 +749,9 @@ class AsyncEntrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sessionId": session_id or _generate_uuid(),
-            "visitorId": _generate_uuid(),
+            "visitorId": visitor_id
+            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
+            or self.visitor_id,
             "url": _normalize_url(self.host, url, "/"),
             "eventType": "pageview",
             "properties": properties,
@@ -696,11 +761,7 @@ class AsyncEntrolytics:
         if normalized_referrer:
             payload["referrer"] = normalized_referrer
 
-        headers = {}
-        if user_agent:
-            headers["User-Agent"] = user_agent
-        if ip_address:
-            headers["X-Forwarded-For"] = ip_address
+        headers = _visitor_headers(user_agent, ip_address)
 
         try:
             response = await self.client.post("/collect", json=payload, headers=headers)
@@ -713,6 +774,8 @@ class AsyncEntrolytics:
         website_id: str,
         user_id: str,
         traits: dict[str, Any] | None = None,
+        *,
+        visitor_id: str | None = None,
     ) -> TrackResponse:
         """Identify a user asynchronously."""
         if not website_id:
@@ -725,7 +788,7 @@ class AsyncEntrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sessionId": _generate_uuid(),
-            "visitorId": _generate_uuid(),
+            "visitorId": visitor_id or self.visitor_id,
             "url": _normalize_url(self.host, "/identify", "/identify"),
             "eventType": "custom_event",
             "eventName": "identify",
@@ -778,6 +841,7 @@ class AsyncEntrolytics:
             url: Full page URL
             path: URL path component
             session_id: Session identifier
+            visitor_id: Stable visitor identifier (defaults to this client's visitor_id)
 
         Returns:
             TrackResponse with success status
@@ -791,7 +855,9 @@ class AsyncEntrolytics:
 
         payload: dict[str, Any] = {
             "websiteId": website_id,
-            "visitorId": visitor_id or _generate_uuid(),
+            "eventId": _generate_uuid(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "url": _normalize_url(self.host, url, "/vital"),
             "path": path or "/vital",
@@ -846,6 +912,7 @@ class AsyncEntrolytics:
             error_message: Validation error message (for error events)
             success: Whether the submission was successful
             session_id: Session identifier
+            visitor_id: Stable visitor identifier (defaults to this client's visitor_id)
 
         Returns:
             TrackResponse with success status
@@ -861,7 +928,9 @@ class AsyncEntrolytics:
 
         payload: dict[str, Any] = {
             "websiteId": website_id,
-            "visitorId": visitor_id or _generate_uuid(),
+            "eventId": _generate_uuid(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "eventType": event_type,
             "formId": form_id,
