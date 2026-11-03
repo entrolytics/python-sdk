@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -51,7 +51,7 @@ def _derive_visitor_id(
     events follow the same privacy model. The key is the API key, so the id cannot be recomputed
     from an IP address and user agent alone.
     """
-    day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    day = (now or datetime.now(UTC)).strftime("%Y-%m-%d")
     message = f"{website_id}\0{day}\0{ip_address or ''}\0{user_agent or ''}".encode()
     digest = hmac.new(secret.encode(), message, hashlib.sha256).digest()
     return str(UUID(bytes=digest[:16], version=4))
@@ -233,7 +233,7 @@ class Entrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": session_id or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
@@ -301,7 +301,7 @@ class Entrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": session_id or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
@@ -351,7 +351,7 @@ class Entrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": _generate_uuid(),
             "visitorId": visitor_id or self.visitor_id,
             "url": _normalize_url(self.host, "/identify", "/identify"),
@@ -421,7 +421,7 @@ class Entrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "url": _normalize_url(self.host, url, "/vital"),
@@ -494,7 +494,7 @@ class Entrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "eventType": event_type,
@@ -696,7 +696,7 @@ class AsyncEntrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": session_id or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
@@ -747,7 +747,7 @@ class AsyncEntrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": session_id or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
@@ -786,7 +786,7 @@ class AsyncEntrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": _generate_uuid(),
             "visitorId": visitor_id or self.visitor_id,
             "url": _normalize_url(self.host, "/identify", "/identify"),
@@ -856,7 +856,7 @@ class AsyncEntrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "url": _normalize_url(self.host, url, "/vital"),
@@ -929,7 +929,7 @@ class AsyncEntrolytics:
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "visitorId": visitor_id or self.visitor_id,
             "sessionId": session_id or _generate_uuid(),
             "eventType": event_type,
