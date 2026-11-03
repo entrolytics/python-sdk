@@ -208,3 +208,79 @@ def test_explicit_session_id_wins_and_no_visitor_context_keeps_a_new_id_per_call
 
     assert bodies[0]["sessionId"] == caller_session
     assert bodies[1]["sessionId"] != bodies[2]["sessionId"]
+
+
+CALLER_VISITOR = "0b8f6a52-3c1d-4e7f-8a9b-1c2d3e4f5a6b"
+
+
+def test_collect_events_declare_how_long_the_visitor_id_lasts() -> None:
+    bodies: list[dict[str, Any]] = []
+    client = _sync_client(bodies)
+
+    client.page_view(WEBSITE_ID, "/", ip_address=IP, user_agent=BROWSER)
+    client.track(WEBSITE_ID, "signup", user_agent=BROWSER)
+    client.track(WEBSITE_ID, "signup", visitor_id=CALLER_VISITOR, ip_address=IP)
+    client.identify(WEBSITE_ID, "user-1", visitor_id=CALLER_VISITOR)
+    client.track(WEBSITE_ID, "signup")
+    client.page_view(WEBSITE_ID, "/")
+    client.identify(WEBSITE_ID, "user-1")
+    client.track_vital(WEBSITE_ID, "CLS", 0.1, "good", visitor_id=CALLER_VISITOR)
+    client.track_form_event(WEBSITE_ID, "submit", "signup", "/signup", visitor_id=CALLER_VISITOR)
+
+    assert [body.get("visitorIdScope") for body in bodies[:7]] == [
+        "daily",
+        "daily",
+        "persistent",
+        "persistent",
+        None,
+        None,
+        None,
+    ]
+    # /collect/vitals and /collect/forms do not accept the field.
+    assert all("visitorIdScope" not in body for body in bodies[7:])
+
+
+async def test_async_collect_events_declare_how_long_the_visitor_id_lasts() -> None:
+    bodies: list[dict[str, Any]] = []
+    client = AsyncEntrolytics(api_key="ent_test", host="https://api.example.test")
+    client._client = httpx.AsyncClient(base_url=client.host, transport=_recording_transport(bodies))
+
+    await client.page_view(WEBSITE_ID, "/", ip_address=IP, user_agent=BROWSER)
+    await client.track(WEBSITE_ID, "signup", visitor_id=CALLER_VISITOR)
+    await client.identify(WEBSITE_ID, "user-1", visitor_id=CALLER_VISITOR)
+    await client.track(WEBSITE_ID, "signup")
+    await client.identify(WEBSITE_ID, "user-1")
+    await client.close()
+
+    assert [body.get("visitorIdScope") for body in bodies] == [
+        "daily",
+        "persistent",
+        "persistent",
+        None,
+        None,
+    ]
+
+
+def test_flask_page_views_carry_a_daily_visitor_id() -> None:
+    from flask import Flask
+
+    from entrolytics.flask import FlaskEntrolytics
+
+    app = Flask(__name__)
+    app.config.update(
+        ENTROLYTICS_WEBSITE_ID=WEBSITE_ID,
+        ENTROLYTICS_API_KEY="ent_test",
+        ENTROLYTICS_HOST="https://api.example.test",
+        ENTROLYTICS_AUTO_TRACK=True,
+    )
+    extension = FlaskEntrolytics(app)
+    bodies: list[dict[str, Any]] = []
+    assert extension.client is not None
+    extension.client._client = httpx.Client(
+        base_url="https://api.example.test", transport=_recording_transport(bodies)
+    )
+    app.add_url_rule("/", "index", lambda: "ok")
+
+    app.test_client().get("/", headers={"User-Agent": BROWSER, "X-Forwarded-For": IP})
+
+    assert bodies[0]["visitorIdScope"] == "daily"

@@ -102,6 +102,29 @@ def _request_session_id(
     return _derive_session_id(api_key, website_id, ip_address, user_agent, now)
 
 
+def _visitor_identity(
+    api_key: str,
+    website_id: str,
+    visitor_id: str | None,
+    ip_address: str | None,
+    user_agent: str | None,
+    fallback: str,
+) -> dict[str, str]:
+    """
+    The visitorId of a /collect event and, when known, its visitorIdScope.
+
+    The API's retention report counts only persistent visitor ids: a caller-supplied id is
+    persistent, an id derived from the IP address and user agent rotates daily, and the client's
+    per-instance fallback has no defined lifetime, so its scope is left out.
+    """
+    if visitor_id:
+        return {"visitorId": visitor_id, "visitorIdScope": "persistent"}
+    derived = _request_visitor_id(api_key, website_id, ip_address, user_agent)
+    if derived:
+        return {"visitorId": derived, "visitorIdScope": "daily"}
+    return {"visitorId": fallback}
+
+
 def _visitor_headers(user_agent: str | None, ip_address: str | None) -> dict[str, str]:
     """
     Forward the visitor's user agent and IP address.
@@ -275,9 +298,9 @@ class Entrolytics:
             "sessionId": session_id
             or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
             or _generate_uuid(),
-            "visitorId": visitor_id
-            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
-            or self.visitor_id,
+            **_visitor_identity(
+                self.api_key, website_id, visitor_id, ip_address, user_agent, self.visitor_id
+            ),
             "url": _normalize_url(self.host, url, "/track"),
             "eventType": "custom_event",
             "eventName": event,
@@ -347,9 +370,9 @@ class Entrolytics:
             "sessionId": session_id
             or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
             or _generate_uuid(),
-            "visitorId": visitor_id
-            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
-            or self.visitor_id,
+            **_visitor_identity(
+                self.api_key, website_id, visitor_id, ip_address, user_agent, self.visitor_id
+            ),
             "url": _normalize_url(self.host, url, "/"),
             "eventType": "pageview",
             "properties": properties,
@@ -397,7 +420,7 @@ class Entrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": _generate_uuid(),
-            "visitorId": visitor_id or self.visitor_id,
+            **_visitor_identity(self.api_key, website_id, visitor_id, None, None, self.visitor_id),
             "url": _normalize_url(self.host, "/identify", "/identify"),
             "eventType": "custom_event",
             "eventName": "identify",
@@ -745,9 +768,9 @@ class AsyncEntrolytics:
             "sessionId": session_id
             or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
             or _generate_uuid(),
-            "visitorId": visitor_id
-            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
-            or self.visitor_id,
+            **_visitor_identity(
+                self.api_key, website_id, visitor_id, ip_address, user_agent, self.visitor_id
+            ),
             "url": _normalize_url(self.host, url, "/track"),
             "eventType": "custom_event",
             "eventName": event,
@@ -799,9 +822,9 @@ class AsyncEntrolytics:
             "sessionId": session_id
             or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
             or _generate_uuid(),
-            "visitorId": visitor_id
-            or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
-            or self.visitor_id,
+            **_visitor_identity(
+                self.api_key, website_id, visitor_id, ip_address, user_agent, self.visitor_id
+            ),
             "url": _normalize_url(self.host, url, "/"),
             "eventType": "pageview",
             "properties": properties,
@@ -838,7 +861,7 @@ class AsyncEntrolytics:
             "eventId": _generate_uuid(),
             "timestamp": datetime.now(UTC).isoformat(),
             "sessionId": _generate_uuid(),
-            "visitorId": visitor_id or self.visitor_id,
+            **_visitor_identity(self.api_key, website_id, visitor_id, None, None, self.visitor_id),
             "url": _normalize_url(self.host, "/identify", "/identify"),
             "eventType": "custom_event",
             "eventName": "identify",
