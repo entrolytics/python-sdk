@@ -34,6 +34,12 @@ def _generate_uuid() -> str:
     return str(uuid4())
 
 
+def _keyed_uuid(secret: str, message: str) -> str:
+    """The first 16 bytes of HMAC-SHA256(secret, message) as a version 4, RFC 4122 variant UUID."""
+    digest = hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
+    return str(UUID(bytes=digest[:16], version=4))
+
+
 def _derive_visitor_id(
     secret: str,
     website_id: str,
@@ -52,9 +58,30 @@ def _derive_visitor_id(
     from an IP address and user agent alone.
     """
     day = (now or datetime.now(UTC)).strftime("%Y-%m-%d")
-    message = f"{website_id}\0{day}\0{ip_address or ''}\0{user_agent or ''}".encode()
-    digest = hmac.new(secret.encode(), message, hashlib.sha256).digest()
-    return str(UUID(bytes=digest[:16], version=4))
+    return _keyed_uuid(secret, f"{website_id}\0{day}\0{ip_address or ''}\0{user_agent or ''}")
+
+
+def _derive_session_id(
+    secret: str,
+    website_id: str,
+    ip_address: str | None,
+    user_agent: str | None,
+    now: datetime,
+) -> str:
+    """
+    Derive a site-scoped session id from the visitor's IP address and user agent and the 30-minute
+    UTC window the event falls in.
+
+    A new id per call counted every server-side event as a new visit. Like the visitor id this is
+    cookieless and stateless: the same keyed hash over the start of the window
+    (YYYY-MM-DDTHH:00 or YYYY-MM-DDTHH:30 UTC), so a visit that crosses a window boundary counts as
+    two sessions.
+    """
+    window_start = int(now.timestamp() // 1800) * 1800
+    slot = datetime.fromtimestamp(window_start, UTC).strftime("%Y-%m-%dT%H:%M")
+    return _keyed_uuid(
+        secret, f"{website_id}\0session\0{slot}\0{ip_address or ''}\0{user_agent or ''}"
+    )
 
 
 def _request_visitor_id(
@@ -64,6 +91,15 @@ def _request_visitor_id(
     if not ip_address and not user_agent:
         return None
     return _derive_visitor_id(api_key, website_id, ip_address, user_agent)
+
+
+def _request_session_id(
+    api_key: str, website_id: str, ip_address: str | None, user_agent: str | None, now: datetime
+) -> str | None:
+    """The session id for an event made on a visitor's behalf, or None without request context."""
+    if not ip_address and not user_agent:
+        return None
+    return _derive_session_id(api_key, website_id, ip_address, user_agent, now)
 
 
 def _visitor_headers(user_agent: str | None, ip_address: str | None) -> dict[str, str]:
@@ -212,7 +248,8 @@ class Entrolytics:
             url: Page URL where event occurred
             referrer: Referrer URL
             user_id: User identifier for logged-in users
-            session_id: Session identifier
+            session_id: Session identifier (defaults to an id derived from ip_address and
+                user_agent per 30-minute UTC window, else a new id per call)
             visitor_id: Stable visitor identifier (defaults to a daily id derived from
                 ip_address and user_agent, else this client's visitor_id)
             user_agent: User agent string
@@ -230,11 +267,14 @@ class Entrolytics:
         if user_id:
             properties["distinctId"] = user_id
 
+        now = datetime.now(UTC)
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(UTC).isoformat(),
-            "sessionId": session_id or _generate_uuid(),
+            "timestamp": now.isoformat(),
+            "sessionId": session_id
+            or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
+            or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
             or self.visitor_id,
@@ -278,7 +318,8 @@ class Entrolytics:
             referrer: Referrer URL
             title: Page title
             user_id: User identifier
-            session_id: Session identifier
+            session_id: Session identifier (defaults to an id derived from ip_address and
+                user_agent per 30-minute UTC window, else a new id per call)
             visitor_id: Stable visitor identifier (defaults to a daily id derived from
                 ip_address and user_agent, else this client's visitor_id)
             user_agent: User agent string
@@ -298,11 +339,14 @@ class Entrolytics:
         if user_id:
             properties["distinctId"] = user_id
 
+        now = datetime.now(UTC)
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(UTC).isoformat(),
-            "sessionId": session_id or _generate_uuid(),
+            "timestamp": now.isoformat(),
+            "sessionId": session_id
+            or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
+            or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
             or self.visitor_id,
@@ -693,11 +737,14 @@ class AsyncEntrolytics:
         if user_id:
             properties["distinctId"] = user_id
 
+        now = datetime.now(UTC)
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(UTC).isoformat(),
-            "sessionId": session_id or _generate_uuid(),
+            "timestamp": now.isoformat(),
+            "sessionId": session_id
+            or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
+            or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
             or self.visitor_id,
@@ -744,11 +791,14 @@ class AsyncEntrolytics:
         if user_id:
             properties["distinctId"] = user_id
 
+        now = datetime.now(UTC)
         payload: dict[str, Any] = {
             "websiteId": website_id,
             "eventId": _generate_uuid(),
-            "timestamp": datetime.now(UTC).isoformat(),
-            "sessionId": session_id or _generate_uuid(),
+            "timestamp": now.isoformat(),
+            "sessionId": session_id
+            or _request_session_id(self.api_key, website_id, ip_address, user_agent, now)
+            or _generate_uuid(),
             "visitorId": visitor_id
             or _request_visitor_id(self.api_key, website_id, ip_address, user_agent)
             or self.visitor_id,

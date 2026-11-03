@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime, tzinfo
+from typing import Any, Self
 from uuid import UUID
 
 import httpx
+import pytest
 
+import entrolytics.client as client_module
 from entrolytics import AsyncEntrolytics, Entrolytics
+from entrolytics.client import _derive_session_id, _derive_visitor_id
 
 WEBSITE_ID = "6f1c7c8e-5d3b-4f5a-9d1e-2b6f0c9a7e41"
 
@@ -126,3 +129,82 @@ def test_visitor_user_agent_is_forwarded_for_bot_screening() -> None:
     assert headers["X-Forwarded-User-Agent"] == crawler
     assert headers["X-Forwarded-For"] == "203.0.113.7"
     assert headers["User-Agent"] != crawler
+
+
+IP = "203.0.113.7"
+BROWSER = "Mozilla/5.0 (Macintosh) Safari/605.1.15"
+# Shared with every Entrolytics SDK: key ent_test, WEBSITE_ID, IP and BROWSER.
+VISITOR_2026_09_24 = "cb36ddfc-3c30-41b4-8d6a-f3928d890509"
+SESSION_2026_09_24T14_30 = "6e75928f-813d-49ee-a4dc-5d2e299d7eb2"
+SESSION_2026_09_24T15_00 = "f656564a-ee6c-4cc1-8309-0b69c73bfd3d"
+WINDOWS = [
+    (datetime(2026, 9, 24, 14, 30, 0, tzinfo=UTC), SESSION_2026_09_24T14_30),
+    (datetime(2026, 9, 24, 14, 47, 0, tzinfo=UTC), SESSION_2026_09_24T14_30),
+    (datetime(2026, 9, 24, 14, 59, 59, tzinfo=UTC), SESSION_2026_09_24T14_30),
+    (datetime(2026, 9, 24, 15, 0, 0, tzinfo=UTC), SESSION_2026_09_24T15_00),
+]
+
+
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(moment.timestamp(), tz)
+
+    monkeypatch.setattr(client_module, "datetime", FrozenDatetime)
+
+
+def test_derived_ids_match_the_cross_sdk_vectors() -> None:
+    day = datetime(2026, 9, 24, tzinfo=UTC)
+    assert _derive_visitor_id("ent_test", WEBSITE_ID, IP, BROWSER, day) == VISITOR_2026_09_24
+
+    for moment, expected in WINDOWS:
+        assert _derive_session_id("ent_test", WEBSITE_ID, IP, BROWSER, moment) == expected
+
+
+def test_request_bound_events_share_a_session_per_30_minute_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies: list[dict[str, Any]] = []
+    client = _sync_client(bodies)
+
+    for moment, _ in WINDOWS:
+        _freeze_clock(monkeypatch, moment)
+        client.page_view(WEBSITE_ID, "/", ip_address=IP, user_agent=BROWSER)
+        client.track(WEBSITE_ID, "signup", ip_address=IP, user_agent=BROWSER)
+
+    assert [body["sessionId"] for body in bodies] == [
+        expected for _, expected in WINDOWS for _ in range(2)
+    ]
+    assert bodies[0]["timestamp"] == "2026-09-24T14:30:00+00:00"
+
+
+async def test_async_request_bound_events_share_a_session_per_30_minute_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies: list[dict[str, Any]] = []
+    client = AsyncEntrolytics(api_key="ent_test", host="https://api.example.test")
+    client._client = httpx.AsyncClient(base_url=client.host, transport=_recording_transport(bodies))
+
+    for moment, _ in WINDOWS:
+        _freeze_clock(monkeypatch, moment)
+        await client.page_view(WEBSITE_ID, "/", ip_address=IP, user_agent=BROWSER)
+        await client.track(WEBSITE_ID, "signup", ip_address=IP, user_agent=BROWSER)
+    await client.close()
+
+    assert [body["sessionId"] for body in bodies] == [
+        expected for _, expected in WINDOWS for _ in range(2)
+    ]
+
+
+def test_explicit_session_id_wins_and_no_visitor_context_keeps_a_new_id_per_call() -> None:
+    bodies: list[dict[str, Any]] = []
+    client = _sync_client(bodies)
+    caller_session = "1d2c3b4a-5f6e-4d7c-8b9a-0f1e2d3c4b5a"
+
+    client.track(WEBSITE_ID, "signup", session_id=caller_session, ip_address=IP, user_agent=BROWSER)
+    client.track(WEBSITE_ID, "signup")
+    client.track(WEBSITE_ID, "signup")
+
+    assert bodies[0]["sessionId"] == caller_session
+    assert bodies[1]["sessionId"] != bodies[2]["sessionId"]
