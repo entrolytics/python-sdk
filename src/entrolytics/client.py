@@ -26,7 +26,7 @@ from entrolytics.types import (
     VitalRating,
 )
 
-DEFAULT_HOST = "https://api.entrolytics.click"
+DEFAULT_HOST = "https://api.entrolytics.dev"
 DEFAULT_TIMEOUT = 10.0
 
 

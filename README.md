@@ -162,7 +162,7 @@ client = Entrolytics(
 )
 ```
 
-See the [Routing documentation](https://entrolytics.click/docs/concepts/routing) for more details.
+See the [Routing documentation](https://entrolytics.dev/docs/concepts/routing) for more details.
 
 ## Async Support
 
@@ -382,7 +382,7 @@ except EntrolyticsError as e:
 | Option   | Type  | Default                     | Description                |
 | -------- | ----- | --------------------------- | -------------------------- |
 | api\_key | str   | Required                    | Your Entrolytics API key   |
-| host     | str   | `https://entrolytics.click` | Entrolytics host URL       |
+| host     | str   | `https://entrolytics.dev` | Entrolytics host URL       |
 | timeout  | float | 10.0                        | Request timeout in seconds |
 
 ## Self-Hosted
