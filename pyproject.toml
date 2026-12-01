@@ -35,7 +35,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "httpx>=0.28.1",
+    "httpx>=0.29.0",
 ]
 
 [project.optional-dependencies]
@@ -51,8 +51,8 @@ flask = [
 ]
 dev = [
     "pytest>=9.2.0",
-    "pytest-asyncio>=1.0.0",
-    "pytest-httpx>=0.22.0",
+    "pytest-asyncio>=2.0.0",
+    "pytest-httpx>=0.36.2",
     "ruff>=0.17.6",
     "mypy>=2.4.1",
 ]
