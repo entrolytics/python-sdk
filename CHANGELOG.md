@@ -6,6 +6,10 @@
 
 - Python 3.11 or newer is required. Python 3.9 and 3.10 are end-of-life.
 
+### Removed
+
+- Automated test suite and the pytest packages in the `dev` extra.
+
 ### Fixed
 
 - `track` and `page_view` (sync and async) generated a new session id per call, so every

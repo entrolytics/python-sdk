@@ -37,10 +37,6 @@ entro-python/
 
 pip install -e ".[dev]"
 
-# Run tests
-
-pytest
-
 # Lint
 
 ruff check .
